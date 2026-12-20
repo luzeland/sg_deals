@@ -2,12 +2,14 @@ name: Daily SG Food Deals
 
 on:
   schedule:
-    # 01:00 UTC = 09:00 AM SGT (Singapore Time)
+    # 01:00 UTC = 09:00 AM SGT daily digest
     - cron: "0 1 * * *"
+    # 09:00 UTC Friday = 05:00 PM SGT Friday Weekend Planner
+    - cron: "0 9 * * 5"
   workflow_dispatch:
     inputs:
       date_mode:
-        description: "Date window (all, today, tomorrow, this_week, next_week, or custom YYYY-MM-DD)"
+        description: "Date window"
         required: false
         default: "all"
         type: choice
@@ -18,17 +20,17 @@ on:
           - this_week
           - next_week
       custom_date:
-        description: "Optional custom date (YYYY-MM-DD or YYYY-MM-DD..YYYY-MM-DD, overrides date_mode)"
+        description: "Optional custom date (YYYY-MM-DD or YYYY-MM-DD..YYYY-MM-DD)"
         required: false
         default: ""
         type: string
       region:
-        description: "Optional area/MRT or 6-digit SG postal code (e.g. Bugis, Orchard, 188065)"
+        description: "Optional area/MRT or 6-digit SG postal code (e.g. Bugis, 188065)"
         required: false
         default: ""
         type: string
       cuisine:
-        description: "Optional cuisine/type (e.g. japanese, korean, chinese, western, halal, cafe, buffet, hotpot, hawker)"
+        description: "Optional cuisine/type (e.g. japanese, korean, halal, cafe, buffet, hotpot, hawker)"
         required: false
         default: ""
         type: string
@@ -48,10 +50,31 @@ on:
         default: ""
         type: string
       include_popular_food:
-        description: "Also include popular food guides near the selected region (no Google Maps needed)"
+        description: "Include popular food guides near selected region/cuisine"
         required: false
         default: false
         type: boolean
+      mode:
+        description: "Special mode (normal, random, clearance, weekend, watch)"
+        required: false
+        default: "normal"
+        type: choice
+        options:
+          - normal
+          - random
+          - clearance
+          - weekend
+          - watch
+      watch_keywords:
+        description: "Comma-separated keywords for /watch alert (e.g. matcha, sushi)"
+        required: false
+        default: ""
+        type: string
+      add_source:
+        description: "Add a new @telegram_channel or RSS URL to sources.json"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -81,14 +104,17 @@ jobs:
           DEALS_GROUP: ${{ inputs.group_size || '' }}
           DEALS_MAX_PRICE: ${{ inputs.max_price || '' }}
           INCLUDE_POPULAR_FOOD: ${{ inputs.include_popular_food || false }}
+          DEALS_MODE: ${{ github.event.schedule == '0 9 * * 5' && 'weekend' || (inputs.mode != 'normal' && inputs.mode || '') }}
+          DEALS_WATCH: ${{ inputs.watch_keywords || '' }}
+          ADD_SOURCE: ${{ inputs.add_source || '' }}
         run: python fetch_deals.py
 
-      - name: Save seen deals
+      - name: Save updated state (seen deals & sources)
         run: |
-          if [ -n "$(git status --porcelain seen_deals.json)" ]; then
+          if [ -n "$(git status --porcelain seen_deals.json sources.json)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add seen_deals.json
-            git commit -m "chore: update seen deals"
+            git add seen_deals.json sources.json
+            git commit -m "chore: update bot state"
             git push
           fi

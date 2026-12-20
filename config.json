@@ -20,6 +20,7 @@
   "round_robin_sources": true,
   "mrt_locations": [],
   "bank_cards": [],
+  "watch_keywords": [],
   "max_deals_per_digest": 15,
   "keywords_include": [],
   "keywords_exclude": [

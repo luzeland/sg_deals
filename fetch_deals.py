@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import os
+import random
 import re
 import sys
 import urllib.parse
@@ -116,6 +117,51 @@ def detect_banks(text: str) -> list[str]:
             if normalized not in found:
                 found.append(normalized)
     return found
+
+
+CLEARANCE_KEYWORDS = [
+    "fairprice", "ntuc", "sheng siong", "cold storage", "giant", "don don donki", "donki",
+    "closing", "clearance", "markdown", "50% off", "bakery", "last hour", "warehouse sale",
+    "frozen food", "grocery", "supermarket", "cheer", "7-eleven",
+]
+
+
+def detect_expiry_badge(text: str) -> str:
+    t = text.lower()
+    today = datetime.now(SGT).date()
+    tmr = today + timedelta(days=1)
+    t_day, t_mon = today.day, today.strftime("%b").lower()
+    tm_day, tm_mon = tmr.day, tmr.strftime("%b").lower()
+
+    if any(k in t for k in ["last day", "ends today", "today only", "final day", "flash deal"]):
+        return "⏰ Ends Today!"
+    if re.search(rf"(?:till|until|ends|valid to)\s+0?{t_day}\s+{t_mon}", t):
+        return "⏰ Ends Today!"
+    if any(k in t for k in ["ends tomorrow", "ends tmr", "tomorrow only"]):
+        return "⏰ Ends Tomorrow!"
+    if re.search(rf"(?:till|until|ends|valid to)\s+0?{tm_day}\s+{tm_mon}", t):
+        return "⏰ Ends Tomorrow!"
+    return ""
+
+
+def add_source_to_file(new_source: str) -> str:
+    src = new_source.strip()
+    sources = load_json(SOURCES_FILE, {"telegram_channels": [], "rss_feeds": []})
+    if src.startswith("http://") or src.startswith("https://"):
+        feeds = sources.setdefault("rss_feeds", [])
+        if src in feeds:
+            return f"Already watching RSS: {src}"
+        feeds.append(src)
+        save_json(SOURCES_FILE, sources)
+        return f"✅ Added RSS feed: {src}"
+    # Treat as Telegram channel username
+    ch = src.replace("https://t.me/s/", "").replace("https://t.me/", "").lstrip("@").strip("/")
+    channels = sources.setdefault("telegram_channels", [])
+    if ch.lower() in [c.lower() for c in channels]:
+        return f"Already watching @{ch}"
+    channels.append(ch)
+    save_json(SOURCES_FILE, sources)
+    return f"✅ Added Telegram channel: @{ch}"
 
 
 def make_id(source: str, title: str, link: str) -> str:
@@ -368,6 +414,8 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
     mrt_filters = [m.lower() for m in config.get("mrt_locations", [])]
     bank_filters = [b.lower() for b in config.get("bank_cards", [])]
     cuisine_filter = (config.get("cuisine") or "").strip().lower()
+    watch_kws = [w.lower() for w in config.get("watch_keywords", [])]
+    special_mode = (config.get("mode") or "").strip().lower()
     do_dedupe = bool(config.get("dedupe_across_channels", True))
     do_rr = bool(config.get("round_robin_sources", True))
     limit = int(config.get("max_deals_per_digest", 15))
@@ -396,6 +444,16 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
             if cuisine_filter not in cuisines and cuisine_filter not in blob:
                 continue
 
+        if special_mode == "clearance":
+            if not any(kw in blob for kw in CLEARANCE_KEYWORDS):
+                continue
+        elif special_mode == "weekend":
+            if not any(k in blob for k in ["1-for-1", "1 for 1", "buffet", "family", "bundle", "feast", "platter", "set for", "50% off", "brunch", "free-flow"]):
+                continue
+        elif special_mode == "watch" and watch_kws:
+            if not any(kw in blob for kw in watch_kws):
+                continue
+
         price = extract_price(d["body"])
         if price is None and not include_unpriced:
             continue
@@ -418,6 +476,8 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
         d["slot"] = slot
         d["banks"] = banks
         d["cuisines"] = cuisines
+        d["expiry"] = detect_expiry_badge(d["body"])
+        d["watch_hit"] = any(kw in blob for kw in watch_kws) if watch_kws else False
         results.append(d)
 
     if do_rr:
@@ -433,11 +493,17 @@ def format_digest(deals: list[dict], date_label: str, region: str = "", popular_
         price_str = f"💵 ${d['price']:.2f}" if d["price"] is not None else "💵 See link"
         bank_str = f" | 💳 {'/'.join(d['banks'])}" if d.get("banks") else ""
         cuisine_str = f" | 🍴 {d['cuisines'][0].title()}" if d.get("cuisines") else ""
+        badges = []
+        if d.get("watch_hit"):
+            badges.append("🔔 WATCH")
+        if d.get("expiry"):
+            badges.append(d["expiry"])
+        badge_str = (" " + " ".join(badges)) if badges else ""
         safe_title = html.escape(d["title"])
         safe_src = html.escape(d["source"])
         safe_link = html.escape(d["link"], quote=True)
         lines.append(
-            f"{i}. <a href=\"{safe_link}\">{safe_title}</a>\n"
+            f"{i}. <a href=\"{safe_link}\">{safe_title}</a>{badge_str}\n"
             f"   {group_icon[d['group']]} | 🕒 {d['slot'].title()} | {price_str}{bank_str}{cuisine_str} | <i>{safe_src}</i>"
         )
 
@@ -496,6 +562,18 @@ def main() -> None:
         if idx + 1 < len(sys.argv):
             cli_date = sys.argv[idx + 1]
 
+
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+    env_add_source_early = os.environ.get("ADD_SOURCE", "").strip()
+    if env_add_source_early:
+        result_msg = add_source_to_file(env_add_source_early)
+        print(result_msg)
+        if not dry_run and token and chat_id:
+            send_telegram(token, chat_id, f"<b>{html.escape(result_msg)}</b>")
+        return
+
     sources = load_json(SOURCES_FILE, {})
     config = load_json(CONFIG_FILE, {})
     seen_list = load_json(SEEN_FILE, [])
@@ -508,9 +586,16 @@ def main() -> None:
     env_max_price = os.environ.get("DEALS_MAX_PRICE", "").strip()
     env_popular = os.environ.get("INCLUDE_POPULAR_FOOD", "").strip().lower() in ("true", "1", "yes")
     env_cuisine = os.environ.get("DEALS_CUISINE", "").strip().lower()
+    env_mode = os.environ.get("DEALS_MODE", "").strip().lower()
+    env_watch = os.environ.get("DEALS_WATCH", "").strip()
+    env_add_source = os.environ.get("ADD_SOURCE", "").strip()
 
     if env_cuisine:
         config["cuisine"] = env_cuisine
+    if env_mode:
+        config["mode"] = env_mode
+    if env_watch:
+        config["watch_keywords"] = [w.strip() for w in env_watch.split(",") if w.strip()]
     if env_region:
         resolved = resolve_sg_postal(env_region)
         if resolved != env_region:
@@ -525,7 +610,7 @@ def main() -> None:
         except ValueError:
             pass
 
-    is_manual_override = bool(env_date or env_region or env_cuisine or (env_group and env_group != "all") or env_max_price)
+    is_manual_override = bool(env_date or env_region or env_cuisine or env_mode or env_watch or (env_group and env_group != "all") or env_max_price)
     if is_manual_override:
         seen = set()  # Don't hide matching deals on manual/custom searches
 
@@ -539,6 +624,15 @@ def main() -> None:
     all_deals.extend(parse_misstamchiak())
 
     picked = filter_and_tag(all_deals, config, seen, start_date, end_date)
+    if env_mode == "random" and picked:
+        picked = random.sample(picked, min(3, len(picked)))
+        date_label = "🎲 Surprise Me!"
+    elif env_mode == "clearance":
+        date_label = "🛒 Supermarket & Clearance Deals"
+    elif env_mode == "weekend":
+        date_label = "🎉 Weekend Planner (1-for-1s, Buffets & Bundles)"
+    elif env_mode == "watch":
+        date_label = f"🔔 Watch Alert: {env_watch or 'Your Keywords'}"
     popular_query = " ".join(x for x in [env_cuisine, env_region] if x).strip()
     popular_food = fetch_popular_food_for_region(popular_query, limit=5) if (env_popular and popular_query) else []
 
@@ -547,8 +641,6 @@ def main() -> None:
         return
 
     digest = format_digest(picked, date_label, region=popular_query.title(), popular_food=popular_food)
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
     if dry_run or not token or not chat_id:
         print("--- PREVIEW (set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID to send) ---")

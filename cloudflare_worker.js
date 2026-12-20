@@ -4,7 +4,7 @@
  *
  * Required Cloudflare Worker Secrets (Settings -> Variables and Secrets):
  *   - TELEGRAM_BOT_TOKEN  : your @BotFather token
- *   - TELEGRAM_CHAT_ID    : your numeric Telegram chat ID (comma-separated allowed for friends)
+ *   - TELEGRAM_CHAT_ID    : your numeric Telegram chat ID
  *   - GITHUB_TOKEN        : GitHub Fine-grained PAT with Actions: Read & Write on luzeland/sg_deals
  *   - GITHUB_REPO         : optional, defaults to "luzeland/sg_deals"
  */
@@ -21,6 +21,12 @@ const HELP_TEXT = [
   "/food japanese Bugis — Cuisine + location together (or /food ramen 188065)",
   "/price 15 — Deals $15 and under",
   "/group double — Filter by single, double (1-for-1), or family",
+  "/random — 🎲 Surprise me with 3 random deals",
+  "/clearance — 🛒 Supermarket, Donki & late-night clearance",
+  "/weekend — 🎉 Weekend planner (1-for-1s, buffets & bundles)",
+  "/watch matcha — 🔔 Search deals matching your craving",
+  "/addsource @channel — ➕ Add a new Telegram channel or RSS URL",
+  "/save note — ⭐ Pin a deal note inside this chat",
   "/all — Send latest unfiltered digest",
   "/help — Show this menu",
 ].join("\n");
@@ -31,6 +37,11 @@ const MORE_OPTIONS_KEYBOARD = {
       { text: "📅 Today", callback_data: "cmd:/today" },
       { text: "⏭️ Tomorrow", callback_data: "cmd:/tmr" },
       { text: "🗓️ This Week", callback_data: "cmd:/week" },
+    ],
+    [
+      { text: "🎲 Surprise Me", callback_data: "cmd:/random" },
+      { text: "🎉 Weekend", callback_data: "cmd:/weekend" },
+      { text: "🛒 Clearance", callback_data: "cmd:/clearance" },
     ],
     [
       { text: "👥 1-for-1", callback_data: "cmd:/group double" },
@@ -53,10 +64,19 @@ const MORE_OPTIONS_KEYBOARD = {
 async function replyTelegram(env, chatId, text, replyMarkup = null) {
   const body = { chat_id: chatId, text, parse_mode: "HTML" };
   if (replyMarkup) body.reply_markup = replyMarkup;
-  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+  const resp = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  });
+  return resp.json().catch(() => null);
+}
+
+async function pinTelegramMessage(env, chatId, messageId) {
+  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/pinChatMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, message_id: messageId, disable_notification: true }),
   });
 }
 
@@ -94,6 +114,13 @@ async function handleCommand(env, chatId, text) {
     return;
   }
 
+  if (cmd === "/save" && arg) {
+    const sent = await replyTelegram(env, chatId, `<b>⭐ Saved Deal:</b>\n${arg}`);
+    const msgId = sent?.result?.message_id;
+    if (msgId) await pinTelegramMessage(env, chatId, msgId);
+    return;
+  }
+
   const inputs = {
     date_mode: "all",
     custom_date: "",
@@ -102,6 +129,9 @@ async function handleCommand(env, chatId, text) {
     group_size: "all",
     max_price: "",
     include_popular_food: "false",
+    mode: "normal",
+    watch_keywords: "",
+    add_source: "",
   };
 
   if (cmd === "/today") {
@@ -128,6 +158,17 @@ async function handleCommand(env, chatId, text) {
     inputs.max_price = arg.replace(/[^0-9.]/g, "");
   } else if (cmd === "/group" && ["single", "double", "family"].includes(arg.toLowerCase())) {
     inputs.group_size = arg.toLowerCase();
+  } else if (cmd === "/random") {
+    inputs.mode = "random";
+  } else if (cmd === "/clearance") {
+    inputs.mode = "clearance";
+  } else if (cmd === "/weekend") {
+    inputs.mode = "weekend";
+  } else if (cmd === "/watch" && arg) {
+    inputs.mode = "watch";
+    inputs.watch_keywords = arg;
+  } else if (cmd === "/addsource" && arg) {
+    inputs.add_source = arg;
   } else if (cmd === "/all") {
     inputs.date_mode = "all";
   } else {
@@ -137,7 +178,8 @@ async function handleCommand(env, chatId, text) {
 
   const ok = await triggerWorkflow(env, inputs);
   if (ok) {
-    await replyTelegram(env, chatId, "🔎 Searching deals now—give it ~20–30 seconds!");
+    const note = cmd === "/addsource" ? "➕ Adding source to sources.json (~20s)..." : "🔎 Searching deals now—give it ~20–30 seconds!";
+    await replyTelegram(env, chatId, note);
   } else {
     await replyTelegram(env, chatId, "⚠️ Couldn't trigger GitHub Actions. Check GITHUB_TOKEN permissions.");
   }
@@ -150,17 +192,14 @@ export default {
     }
 
     const update = await request.json().catch(() => null);
-    const allowedIds = String(env.TELEGRAM_CHAT_ID || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const allowedId = String(env.TELEGRAM_CHAT_ID || "").trim();
 
     // Handle inline button taps (e.g. "Find More Options")
     if (update?.callback_query) {
       const cq = update.callback_query;
       const chatId = String(cq.message?.chat?.id || "");
       await answerCallback(env, cq.id);
-      if (!chatId || (allowedIds.length > 0 && !allowedIds.includes(chatId))) {
+      if (!chatId || (allowedId && chatId !== allowedId)) {
         return new Response("ok", { status: 200 });
       }
       const data = String(cq.data || "");
@@ -176,7 +215,7 @@ export default {
     const text = (msg?.text || "").trim();
     const chatId = String(msg?.chat?.id || "");
 
-    if (!chatId || (allowedIds.length > 0 && !allowedIds.includes(chatId))) {
+    if (!chatId || (allowedId && chatId !== allowedId)) {
       return new Response("ok", { status: 200 });
     }
 
