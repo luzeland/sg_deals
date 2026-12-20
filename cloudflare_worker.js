@@ -20,13 +20,15 @@ const HELP_TEXT = [
   "/cuisine japanese — Filter by cuisine (japanese, korean, halal, cafe, buffet, hotpot, hawker, etc.)",
   "/food japanese Bugis — Cuisine + location together (or /food ramen 188065)",
   "/price 15 — Deals $15 and under",
+  "/cheap — 💸 Cheapest deals first (also add <code>cheap</code> to any command, e.g. <code>/cuisine japanese cheap</code>)",
   "/group double — Filter by single, double (1-for-1), or family",
+  "/student — 🎓 Student-pass deals & cheap sets",
   "/random — 🎲 Surprise me with 3 random deals",
   "/clearance — 🛒 Supermarket, Donki & late-night clearance",
   "/weekend — 🎉 Weekend planner (1-for-1s, buffets & bundles)",
   "/watch matcha — 🔔 Search deals matching your craving",
-  "/addsource @channel — ➕ Add a new Telegram channel or RSS URL",
   "/grocery milo — 🛒 Compare item prices across SG supermarkets",
+  "/addsource @channel — ➕ Add a new Telegram channel or RSS URL",
   "/save note — ⭐ Pin a deal note inside this chat",
   "/all — Send latest unfiltered digest",
   "/help — Show this menu",
@@ -40,23 +42,23 @@ const MORE_OPTIONS_KEYBOARD = {
       { text: "🗓️ This Week", callback_data: "cmd:/week" },
     ],
     [
+      { text: "💸 Cheapest", callback_data: "cmd:/cheap" },
+      { text: "🎓 Student", callback_data: "cmd:/student" },
       { text: "🎲 Surprise Me", callback_data: "cmd:/random" },
+    ],
+    [
       { text: "🎉 Weekend", callback_data: "cmd:/weekend" },
       { text: "🛒 Clearance", callback_data: "cmd:/clearance" },
-    ],
-    [
       { text: "👥 1-for-1", callback_data: "cmd:/group double" },
-      { text: "💵 Under $15", callback_data: "cmd:/price 15" },
-      { text: "👤 Single", callback_data: "cmd:/group single" },
     ],
     [
+      { text: "💵 Under $15", callback_data: "cmd:/price 15" },
       { text: "🍣 Japanese", callback_data: "cmd:/cuisine japanese" },
       { text: "🇰🇷 Korean", callback_data: "cmd:/cuisine korean" },
-      { text: "☕ Cafe", callback_data: "cmd:/cuisine cafe" },
     ],
     [
+      { text: "☕ Cafe", callback_data: "cmd:/cuisine cafe" },
       { text: "🍲 Buffet", callback_data: "cmd:/cuisine buffet" },
-      { text: "🕌 Halal", callback_data: "cmd:/cuisine halal" },
       { text: "❓ Help", callback_data: "cmd:/help" },
     ],
   ],
@@ -106,9 +108,18 @@ async function triggerWorkflow(env, inputs) {
 }
 
 async function handleCommand(env, chatId, text) {
-  const [rawCmd, ...rest] = text.trim().split(/\s+/);
+  const tokens = text.trim().split(/\s+/);
+  const rawCmd = tokens.shift() || "";
   const cmd = rawCmd.toLowerCase().split("@")[0];
-  const arg = rest.join(" ").trim();
+
+  // Optional trailing "cheap" modifier works on ANY command (e.g. "/cuisine japanese cheap")
+  let sortBy = "balanced";
+  if (tokens.length > 0 && tokens[tokens.length - 1].toLowerCase() === "cheap" && cmd !== "/save" && cmd !== "/grocery" && cmd !== "/addsource") {
+    sortBy = "cheapest";
+    tokens.pop();
+  }
+
+  const arg = tokens.join(" ").trim();
 
   if (cmd === "/start" || cmd === "/help") {
     await replyTelegram(env, chatId, HELP_TEXT, MORE_OPTIONS_KEYBOARD);
@@ -137,8 +148,7 @@ async function handleCommand(env, chatId, text) {
         ],
       ],
     };
-    await replyTelegram(env, chatId, `<b>🛒 Compare Prices for "${arg}"</b>
-Tap any store below to jump straight to search results (or use PriceKaki for unit-price history):`, kb);
+    await replyTelegram(env, chatId, `<b>🛒 Compare Prices for "${arg}"</b>\nTap any store below to jump straight to search results (or use PriceKaki for unit-price history):`, kb);
     return;
   }
 
@@ -158,6 +168,7 @@ Tap any store below to jump straight to search results (or use PriceKaki for uni
     max_price: "",
     include_popular_food: "false",
     mode: "normal",
+    sort_by: sortBy,
     watch_keywords: "",
     add_source: "",
   };
@@ -178,14 +189,18 @@ Tap any store below to jump straight to search results (or use PriceKaki for uni
   } else if (cmd === "/cuisine" && arg) {
     inputs.cuisine = arg.toLowerCase();
     inputs.include_popular_food = "true";
-  } else if (cmd === "/food" && rest.length >= 2) {
-    inputs.cuisine = rest[0].toLowerCase();
-    inputs.region = rest.slice(1).join(" ").trim();
+  } else if (cmd === "/food" && tokens.length >= 2) {
+    inputs.cuisine = tokens[0].toLowerCase();
+    inputs.region = tokens.slice(1).join(" ").trim();
     inputs.include_popular_food = "true";
   } else if (cmd === "/price" && arg) {
     inputs.max_price = arg.replace(/[^0-9.]/g, "");
+  } else if (cmd === "/cheap") {
+    inputs.sort_by = "cheapest";
   } else if (cmd === "/group" && ["single", "double", "family"].includes(arg.toLowerCase())) {
     inputs.group_size = arg.toLowerCase();
+  } else if (cmd === "/student") {
+    inputs.mode = "student";
   } else if (cmd === "/random") {
     inputs.mode = "random";
   } else if (cmd === "/clearance") {
@@ -206,7 +221,7 @@ Tap any store below to jump straight to search results (or use PriceKaki for uni
 
   const ok = await triggerWorkflow(env, inputs);
   if (ok) {
-    const note = cmd === "/addsource" ? "➕ Adding source to sources.json (~20s)..." : "🔎 Searching deals now—give it ~20–30 seconds!";
+    const note = cmd === "/addsource" ? "➕ Adding source to sources.json (~20s)..." : "🔎 Searching deals now—give it ~15–20 seconds!";
     await replyTelegram(env, chatId, note);
   } else {
     await replyTelegram(env, chatId, "⚠️ Couldn't trigger GitHub Actions. Check GITHUB_TOKEN permissions.");
@@ -222,7 +237,6 @@ export default {
     const update = await request.json().catch(() => null);
     const allowedId = String(env.TELEGRAM_CHAT_ID || "").trim();
 
-    // Handle inline button taps (e.g. "Find More Options")
     if (update?.callback_query) {
       const cq = update.callback_query;
       const chatId = String(cq.message?.chat?.id || "");

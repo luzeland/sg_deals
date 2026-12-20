@@ -120,6 +120,11 @@ def detect_banks(text: str) -> list[str]:
     return found
 
 
+STUDENT_KEYWORDS = [
+    "student", "student pass", "student card", "student id", "student meal",
+    "student deal", "student promo", "student discount", "undergrad", "poly", "jc", "ite",
+]
+
 CLEARANCE_KEYWORDS = [
     "fairprice", "ntuc", "sheng siong", "cold storage", "giant", "don don donki", "donki",
     "closing", "clearance", "markdown", "50% off", "bakery", "last hour", "warehouse sale",
@@ -461,6 +466,9 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
         elif special_mode == "watch" and watch_kws:
             if not any(kw in blob for kw in watch_kws):
                 continue
+        elif special_mode == "student":
+            if d["source"] != "@sgstudentpromos" and not any(kw in blob for kw in STUDENT_KEYWORDS):
+                continue
 
         price = extract_price(d["body"])
         if price is None and not include_unpriced:
@@ -488,6 +496,10 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
         d["watch_hit"] = any(kw in blob for kw in watch_kws) if watch_kws else False
         results.append(d)
 
+    sort_by = (config.get("sort_by") or "balanced").strip().lower()
+    if sort_by == "cheapest":
+        results.sort(key=lambda x: (x["price"] is None, x["price"] if x["price"] is not None else 999999))
+        return results[:limit]
     if do_rr:
         return round_robin(results, limit)
     return results[:limit]
@@ -597,6 +609,7 @@ def main() -> None:
     env_mode = os.environ.get("DEALS_MODE", "").strip().lower()
     env_watch = os.environ.get("DEALS_WATCH", "").strip()
     env_add_source = os.environ.get("ADD_SOURCE", "").strip()
+    env_sort = os.environ.get("DEALS_SORT", "").strip().lower()
 
     if env_cuisine:
         config["cuisine"] = env_cuisine
@@ -604,6 +617,8 @@ def main() -> None:
         config["mode"] = env_mode
     if env_watch:
         config["watch_keywords"] = [w.strip() for w in env_watch.split(",") if w.strip()]
+    if env_sort in ("balanced", "cheapest"):
+        config["sort_by"] = env_sort
     if env_region:
         resolved = resolve_sg_postal(env_region)
         if resolved != env_region:
@@ -618,7 +633,7 @@ def main() -> None:
         except ValueError:
             pass
 
-    is_manual_override = bool(env_date or env_region or env_cuisine or env_mode or env_watch or (env_group and env_group != "all") or env_max_price)
+    is_manual_override = bool(env_date or env_region or env_cuisine or env_mode or env_watch or env_sort == "cheapest" or (env_group and env_group != "all") or env_max_price)
     if is_manual_override:
         seen = set()  # Don't hide matching deals on manual/custom searches
 
@@ -648,6 +663,10 @@ def main() -> None:
         date_label = "🎉 Weekend Planner (1-for-1s, Buffets & Bundles)"
     elif env_mode == "watch":
         date_label = f"🔔 Watch Alert: {env_watch or 'Your Keywords'}"
+    elif env_mode == "student":
+        date_label = "🎓 Student Meal Deals"
+    if env_sort == "cheapest" and not env_mode:
+        date_label = f"💸 Cheapest First — {date_label}"
     popular_query = " ".join(x for x in [env_cuisine, env_region] if x).strip()
     popular_food = fetch_popular_food_for_region(popular_query, limit=5) if (env_popular and popular_query) else []
 

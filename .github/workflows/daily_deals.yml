@@ -55,7 +55,7 @@ on:
         default: false
         type: boolean
       mode:
-        description: "Special mode (normal, random, clearance, weekend, watch)"
+        description: "Special mode (normal, random, clearance, weekend, student, watch)"
         required: false
         default: "normal"
         type: choice
@@ -64,7 +64,16 @@ on:
           - random
           - clearance
           - weekend
+          - student
           - watch
+      sort_by:
+        description: "Sort order (balanced across sources, or cheapest first)"
+        required: false
+        default: "balanced"
+        type: choice
+        options:
+          - balanced
+          - cheapest
       watch_keywords:
         description: "Comma-separated keywords for /watch alert (e.g. matcha, sushi)"
         required: false
@@ -105,6 +114,7 @@ jobs:
           DEALS_MAX_PRICE: ${{ inputs.max_price || '' }}
           INCLUDE_POPULAR_FOOD: ${{ inputs.include_popular_food || false }}
           DEALS_MODE: ${{ github.event.schedule == '0 9 * * 5' && 'weekend' || (inputs.mode != 'normal' && inputs.mode || '') }}
+          DEALS_SORT: ${{ inputs.sort_by || 'balanced' }}
           DEALS_WATCH: ${{ inputs.watch_keywords || '' }}
           ADD_SOURCE: ${{ inputs.add_source || '' }}
         run: python fetch_deals.py
