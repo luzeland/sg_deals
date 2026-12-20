@@ -463,7 +463,8 @@ def send_telegram(token: str, chat_id: str, message: str) -> None:
                     {"text": "📍 Eatbook Guides", "url": "https://eatbook.sg/"},
                 ],
                 [
-                    {"text": "⚙️ Run Custom Search", "url": "https://github.com/luzeland/sg_deals/actions"},
+                    {"text": "🔎 Find More Options", "callback_data": "more_options"},
+                    {"text": "⚙️ GitHub Actions", "url": "https://github.com/luzeland/sg_deals/actions"},
                 ],
             ]
         }
