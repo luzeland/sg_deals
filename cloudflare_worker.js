@@ -26,6 +26,7 @@ const HELP_TEXT = [
   "/weekend — 🎉 Weekend planner (1-for-1s, buffets & bundles)",
   "/watch matcha — 🔔 Search deals matching your craving",
   "/addsource @channel — ➕ Add a new Telegram channel or RSS URL",
+  "/grocery milo — 🛒 Compare item prices across SG supermarkets",
   "/save note — ⭐ Pin a deal note inside this chat",
   "/all — Send latest unfiltered digest",
   "/help — Show this menu",
@@ -111,6 +112,33 @@ async function handleCommand(env, chatId, text) {
 
   if (cmd === "/start" || cmd === "/help") {
     await replyTelegram(env, chatId, HELP_TEXT, MORE_OPTIONS_KEYBOARD);
+    return;
+  }
+
+  if (cmd === "/grocery" && arg) {
+    const q = encodeURIComponent(arg);
+    const kb = {
+      inline_keyboard: [
+        [
+          { text: "🔵 FairPrice", url: `https://www.fairprice.com.sg/search?query=${q}` },
+          { text: "🟢 Sheng Siong", url: `https://shengsiong.com.sg/search?q=${q}` },
+        ],
+        [
+          { text: "🔴 Cold Storage", url: `https://coldstorage.com.sg/search?q=${q}` },
+          { text: "🟠 Giant", url: `https://giant.sg/search?q=${q}` },
+        ],
+        [
+          { text: "💜 RedMart", url: `https://redmart.lazada.sg/catalog/?q=${q}` },
+          { text: "🛍️ Shopee", url: `https://shopee.sg/search?keyword=${q}` },
+        ],
+        [
+          { text: "📦 Amazon Fresh", url: `https://www.amazon.sg/s?k=${q}&i=fresh` },
+          { text: "📱 PriceKaki App", url: "https://pricekaki.sg/" },
+        ],
+      ],
+    };
+    await replyTelegram(env, chatId, `<b>🛒 Compare Prices for "${arg}"</b>
+Tap any store below to jump straight to search results (or use PriceKaki for unit-price history):`, kb);
     return;
   }
 
