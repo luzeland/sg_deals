@@ -102,34 +102,53 @@ def dedupe_key(title: str) -> str:
     return " ".join(core[:3]) if core else title.lower()[:30]
 
 
-def parse_target_date(raw_date: str | None):
-    if not raw_date or raw_date.lower() == "all":
-        return None
-    val = raw_date.strip().lower()
+def parse_date_window(raw_date: str | None) -> tuple[datetime.date | None, datetime.date | None, str]:
+    """Return (start_date, end_date, label) in SGT."""
     today = datetime.now(SGT).date()
+    if not raw_date or raw_date.strip().lower() == "all":
+        return None, None, today.strftime("%a, %d %b %Y")
+    val = raw_date.strip().lower()
     if val == "today":
-        return today
+        return today, today, f"Today ({today.strftime('%a, %d %b')})"
     if val in ("tmr", "tomorrow"):
-        return today + timedelta(days=1)
-    return datetime.strptime(val, "%Y-%m-%d").date()
+        d = today + timedelta(days=1)
+        return d, d, f"Tomorrow ({d.strftime('%a, %d %b')})"
+    if val in ("this_week", "week"):
+        end = today + timedelta(days=6 - today.weekday())
+        return today, end, f"This Week ({today.strftime('%d %b')}–{end.strftime('%d %b')})"
+    if val == "next_week":
+        start = today + timedelta(days=7 - today.weekday())
+        end = start + timedelta(days=6)
+        return start, end, f"Next Week ({start.strftime('%d %b')}–{end.strftime('%d %b')})"
+    # Range format: YYYY-MM-DD..YYYY-MM-DD
+    if ".." in val:
+        a, b = val.split("..", 1)
+        start = datetime.strptime(a.strip(), "%Y-%m-%d").date()
+        end = datetime.strptime(b.strip(), "%Y-%m-%d").date()
+        return start, end, f"{start.strftime('%d %b')}–{end.strftime('%d %b %Y')}"
+    d = datetime.strptime(val, "%Y-%m-%d").date()
+    return d, d, d.strftime("%a, %d %b %Y")
 
 
-def matches_date_filter(deal: dict, target_date) -> bool:
-    if target_date is None:
+def matches_date_window(deal: dict, start_date, end_date) -> bool:
+    if start_date is None or end_date is None:
         return True
     posted_dt = deal.get("posted_dt")
-    if posted_dt is not None and posted_dt.astimezone(SGT).date() == target_date:
+    if posted_dt is not None and start_date <= posted_dt.astimezone(SGT).date() <= end_date:
         return True
-    # Also check explicit date mentions like "20 Dec", "21 Dec", or "Dec 20"
-    day = target_date.day
-    mon_short = target_date.strftime("%b").lower()
     body = deal["body"].lower()
-    if re.search(rf"\b0?{day}\s+{mon_short}\b|\b{mon_short}\s+0?{day}\b", body):
-        return True
-    if target_date == datetime.now(SGT).date() and "today" in body:
-        return True
-    if target_date == datetime.now(SGT).date() + timedelta(days=1) and ("tomorrow" in body or "tmr" in body):
-        return True
+    today = datetime.now(SGT).date()
+    cur = start_date
+    while cur <= end_date:
+        day = cur.day
+        mon_short = cur.strftime("%b").lower()
+        if re.search(rf"\b0?{day}\s+{mon_short}\b|\b{mon_short}\s+0?{day}\b", body):
+            return True
+        if cur == today and "today" in body:
+            return True
+        if cur == today + timedelta(days=1) and ("tomorrow" in body or "tmr" in body):
+            return True
+        cur += timedelta(days=1)
     return False
 
 
@@ -226,7 +245,33 @@ def round_robin(deals: list[dict], limit: int) -> list[dict]:
     return picked
 
 
-def filter_and_tag(deals: list[dict], config: dict, seen: set[str], target_date) -> list[dict]:
+def fetch_popular_food_for_region(region: str, limit: int = 5) -> list[dict]:
+    """Pull popular SG food guides for a region using free RSS search (no Google Maps key needed)."""
+    if not region.strip():
+        return []
+    q = urllib.parse.quote(region.strip())
+    search_feeds = [
+        ("eatbook.sg", f"https://eatbook.sg/?s={q}&feed=rss2"),
+        ("sethlui.com", f"https://sethlui.com/?s={q}&feed=rss2"),
+    ]
+    items = []
+    for domain, url in search_feeds:
+        try:
+            xml_text = fetch_url(url, timeout=12)
+            root = ET.fromstring(xml_text)
+        except Exception:
+            continue
+        for item in root.findall(".//item")[:limit]:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            if title and link:
+                items.append({"source": domain, "title": title[:110], "link": link})
+            if len(items) >= limit:
+                return items
+    return items
+
+
+def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, end_date) -> list[dict]:
     min_p = float(config.get("min_price", 0))
     max_p = float(config.get("max_price", 999))
     include_unpriced = bool(config.get("include_unpriced", True))
@@ -250,7 +295,7 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], target_date)
             continue
         if includes and not any(inc in blob for inc in includes):
             continue
-        if not matches_date_filter(d, target_date):
+        if not matches_date_window(d, start_date, end_date):
             continue
         if mrt_filters and not any(m in blob for m in mrt_filters):
             continue
@@ -287,11 +332,10 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], target_date)
     return results[:limit]
 
 
-def format_digest(deals: list[dict], target_date) -> str:
-    label = target_date.strftime("%a, %d %b %Y") if target_date else datetime.now(SGT).strftime("%a, %d %b %Y")
+def format_digest(deals: list[dict], date_label: str, region: str = "", popular_food: list[dict] | None = None) -> str:
     group_icon = {"single": "👤 Single", "double": "👥 1-for-1 / 2 pax", "family": "👨‍👩‍👧 Family"}
 
-    lines = [f"<b>🍽️ SG Food Deals — {label}</b>", f"Found {len(deals)} new deals:\n"]
+    lines = [f"<b>🍽️ SG Food Deals — {html.escape(date_label)}</b>", f"Found {len(deals)} new deals:\n"]
     for i, d in enumerate(deals, 1):
         price_str = f"💵 ${d['price']:.2f}" if d["price"] is not None else "💵 See link"
         bank_str = f" | 💳 {'/'.join(d['banks'])}" if d.get("banks") else ""
@@ -302,17 +346,38 @@ def format_digest(deals: list[dict], target_date) -> str:
             f"{i}. <a href=\"{safe_link}\">{safe_title}</a>\n"
             f"   {group_icon[d['group']]} | 🕒 {d['slot'].title()} | {price_str}{bank_str} | <i>{safe_src}</i>"
         )
+
+    if popular_food:
+        lines.append(f"\n<b>📍 Popular Food Near {html.escape(region)}</b>")
+        for j, p in enumerate(popular_food, 1):
+            lines.append(f"{j}. <a href=\"{html.escape(p['link'], quote=True)}\">{html.escape(p['title'])}</a> <i>({html.escape(p['source'])})</i>")
+
     return "\n\n".join(lines)
 
 
 def send_telegram(token: str, chat_id: str, message: str) -> None:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
+    reply_markup = json.dumps(
+        {
+            "inline_keyboard": [
+                [
+                    {"text": "🌐 SingPromos Food", "url": "https://singpromos.com/dining-restaurants-food/"},
+                    {"text": "✨ Spill 1-for-1", "url": "https://spill.sg/"},
+                ],
+                [
+                    {"text": "📍 Eatbook Guides", "url": "https://eatbook.sg/"},
+                    {"text": "⚙️ Run Custom Search", "url": "https://github.com/luzeland/sg_deals/actions"},
+                ],
+            ]
+        }
+    )
     payload = urllib.parse.urlencode(
         {
             "chat_id": chat_id,
             "text": message,
             "parse_mode": "HTML",
             "disable_web_page_preview": "true",
+            "reply_markup": reply_markup,
         }
     ).encode("utf-8")
     req = urllib.request.Request(url, data=payload, method="POST")
@@ -338,7 +403,28 @@ def main() -> None:
     seen_list = load_json(SEEN_FILE, [])
     seen = set(seen_list)
 
-    target_date = parse_target_date(cli_date or config.get("date_filter", "all"))
+    # Optional env overrides from GitHub Actions workflow_dispatch inputs
+    env_date = os.environ.get("DEALS_DATE", "").strip()
+    env_region = os.environ.get("DEALS_REGION", "").strip()
+    env_group = os.environ.get("DEALS_GROUP", "").strip().lower()
+    env_max_price = os.environ.get("DEALS_MAX_PRICE", "").strip()
+    env_popular = os.environ.get("INCLUDE_POPULAR_FOOD", "").strip().lower() in ("true", "1", "yes")
+
+    if env_region:
+        config["mrt_locations"] = [env_region]
+    if env_group and env_group != "all":
+        config["group_sizes"] = [env_group]
+    if env_max_price:
+        try:
+            config["max_price"] = float(env_max_price)
+        except ValueError:
+            pass
+
+    is_manual_override = bool(env_date or env_region or (env_group and env_group != "all") or env_max_price)
+    if is_manual_override:
+        seen = set()  # Don't hide matching deals on manual/custom searches
+
+    start_date, end_date, date_label = parse_date_window(cli_date or env_date or config.get("date_filter", "all"))
 
     all_deals: list[dict] = []
     for ch in sources.get("telegram_channels", []):
@@ -346,12 +432,14 @@ def main() -> None:
     for feed in sources.get("rss_feeds", []):
         all_deals.extend(parse_rss_feed(feed))
 
-    picked = filter_and_tag(all_deals, config, seen, target_date)
-    if not picked:
+    picked = filter_and_tag(all_deals, config, seen, start_date, end_date)
+    popular_food = fetch_popular_food_for_region(env_region, limit=5) if (env_popular and env_region) else []
+
+    if not picked and not popular_food:
         print("No new matching food deals found.")
         return
 
-    digest = format_digest(picked, target_date)
+    digest = format_digest(picked, date_label, region=env_region, popular_food=popular_food)
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
@@ -363,8 +451,9 @@ def main() -> None:
     send_telegram(token, chat_id, digest)
     print(f"Sent {len(picked)} deals to Telegram.")
 
-    updated_seen = (seen_list + [d["id"] for d in picked])[-500:]
-    save_json(SEEN_FILE, updated_seen)
+    if not is_manual_override:
+        updated_seen = (seen_list + [d["id"] for d in picked])[-500:]
+        save_json(SEEN_FILE, updated_seen)
 
 
 if __name__ == "__main__":
