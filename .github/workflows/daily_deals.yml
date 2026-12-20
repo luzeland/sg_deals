@@ -1,0 +1,38 @@
+name: Daily SG Food Deals
+
+on:
+  schedule:
+    # 01:00 UTC = 09:00 AM SGT (Singapore Time)
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  send-deals:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch and send food deals
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python fetch_deals.py
+
+      - name: Save seen deals
+        run: |
+          if [ -n "$(git status --porcelain seen_deals.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add seen_deals.json
+            git commit -m "chore: update seen deals"
+            git push
+          fi

@@ -1,0 +1,39 @@
+{
+  "min_price": 0,
+  "max_price": 50,
+  "include_unpriced": true,
+  "group_sizes": [
+    "single",
+    "double",
+    "family"
+  ],
+  "time_slots": [
+    "breakfast",
+    "lunch",
+    "tea",
+    "dinner",
+    "supper",
+    "all-day"
+  ],
+  "date_filter": "all",
+  "dedupe_across_channels": true,
+  "round_robin_sources": true,
+  "mrt_locations": [],
+  "bank_cards": [],
+  "max_deals_per_digest": 15,
+  "keywords_include": [],
+  "keywords_exclude": [
+    "sponsored",
+    "travel",
+    "flight",
+    "hotel",
+    "airlines",
+    "furniture",
+    "electronics",
+    "pinned a ",
+    "giveaway",
+    "hair ",
+    "water purifier",
+    "pop mart"
+  ]
+}

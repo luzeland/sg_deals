@@ -1,0 +1,35 @@
+{
+  "telegram_channels": [
+    "sgfooddeals",
+    "kiasufoodies",
+    "goodlobang",
+    "sgcheapo",
+    "sgstudentpromos",
+    "sghalaldeals",
+    "singaporeatriumsale",
+    "eatbooksg"
+  ],
+  "rss_feeds": [
+    "https://sethlui.com/feed/",
+    "https://eatbook.sg/feed/",
+    "https://www.greatdeals.com.sg/feed",
+    "https://www.moneydigest.sg/feed/",
+    "https://www.shout.sg/feed/"
+  ],
+  "instagram_watchlist": [
+    "@ieatishootipost",
+    "@thegrowingbelly",
+    "@foodirectory.sg",
+    "@hiddenjemmmig",
+    "@singaporebeauty",
+    "@8foodlab",
+    "@singapore.foodie"
+  ],
+  "facebook_watchlist": [
+    "SingPromos",
+    "Great Deals Singapore",
+    "SG Budget Eats (group)",
+    "Singapore Food Lobang (group)"
+  ],
+  "notes": "Only telegram_channels and rss_feeds are auto-scraped. instagram_watchlist and facebook_watchlist are kept for manual reference (or optional RSS bridge URLs later)."
+}
