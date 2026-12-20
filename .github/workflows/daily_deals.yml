@@ -23,7 +23,12 @@ on:
         default: ""
         type: string
       region:
-        description: "Optional area/MRT filter (e.g. Bugis, Orchard, Tampines, Jurong)"
+        description: "Optional area/MRT or 6-digit SG postal code (e.g. Bugis, Orchard, 188065)"
+        required: false
+        default: ""
+        type: string
+      cuisine:
+        description: "Optional cuisine/type (e.g. japanese, korean, chinese, western, halal, cafe, buffet, hotpot, hawker)"
         required: false
         default: ""
         type: string
@@ -72,6 +77,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DEALS_DATE: ${{ inputs.custom_date || inputs.date_mode || '' }}
           DEALS_REGION: ${{ inputs.region || '' }}
+          DEALS_CUISINE: ${{ inputs.cuisine || '' }}
           DEALS_GROUP: ${{ inputs.group_size || '' }}
           DEALS_MAX_PRICE: ${{ inputs.max_price || '' }}
           INCLUDE_POPULAR_FOOD: ${{ inputs.include_popular_food || false }}

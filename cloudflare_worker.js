@@ -2,11 +2,11 @@
  * Free Cloudflare Worker bridge: lets Telegram /slash commands trigger
  * your GitHub Actions `daily_deals.yml` workflow instantly.
  *
- * Required Cloudflare Worker Secrets (Environment Variables -> Secret):
+ * Required Cloudflare Worker Secrets (Settings -> Variables and Secrets):
  *   - TELEGRAM_BOT_TOKEN  : your @BotFather token
- *   - TELEGRAM_CHAT_ID    : your numeric Telegram chat ID (locks bot to you)
+ *   - TELEGRAM_CHAT_ID    : your numeric Telegram chat ID (comma-separated allowed for friends)
  *   - GITHUB_TOKEN        : GitHub Fine-grained PAT with Actions: Read & Write on luzeland/sg_deals
- *   - GITHUB_REPO         : e.g. "luzeland/sg_deals"
+ *   - GITHUB_REPO         : optional, defaults to "luzeland/sg_deals"
  */
 
 const HELP_TEXT = [
@@ -16,7 +16,9 @@ const HELP_TEXT = [
   "/week — Deals for this week",
   "/nextweek — Deals for next week",
   "/date 2026-12-25 — Specific date (or range: 2026-12-25..2026-12-31)",
-  "/near Bugis — Deals & popular food near an area or 6-digit SG postal code (e.g. /near 188065)",
+  "/near Bugis — Deals & popular food near area or 6-digit SG postal (e.g. /near 188065)",
+  "/cuisine japanese — Filter by cuisine (japanese, korean, halal, cafe, buffet, hotpot, hawker, etc.)",
+  "/food japanese Bugis — Cuisine + location together (or /food ramen 188065)",
   "/price 15 — Deals $15 and under",
   "/group double — Filter by single, double (1-for-1), or family",
   "/all — Send latest unfiltered digest",
@@ -58,7 +60,12 @@ export default {
     const text = (msg?.text || "").trim();
     const chatId = String(msg?.chat?.id || "");
 
-    if (!chatId || (env.TELEGRAM_CHAT_ID && chatId !== String(env.TELEGRAM_CHAT_ID))) {
+    const allowedIds = String(env.TELEGRAM_CHAT_ID || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (!chatId || (allowedIds.length > 0 && !allowedIds.includes(chatId))) {
       return new Response("ok", { status: 200 });
     }
 
@@ -75,6 +82,7 @@ export default {
       date_mode: "all",
       custom_date: "",
       region: "",
+      cuisine: "",
       group_size: "all",
       max_price: "",
       include_popular_food: "false",
@@ -92,6 +100,13 @@ export default {
       inputs.custom_date = arg;
     } else if (cmd === "/near" && arg) {
       inputs.region = arg;
+      inputs.include_popular_food = "true";
+    } else if (cmd === "/cuisine" && arg) {
+      inputs.cuisine = arg.toLowerCase();
+      inputs.include_popular_food = "true";
+    } else if (cmd === "/food" && rest.length >= 2) {
+      inputs.cuisine = rest[0].toLowerCase();
+      inputs.region = rest.slice(1).join(" ").trim();
       inputs.include_popular_food = "true";
     } else if (cmd === "/price" && arg) {
       inputs.max_price = arg.replace(/[^0-9.]/g, "");

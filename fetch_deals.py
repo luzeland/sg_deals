@@ -22,6 +22,35 @@ SEEN_FILE = BASE_DIR / "seen_deals.json"
 SGT = timezone(timedelta(hours=8))
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 KNOWN_BANKS = ["DBS", "POSB", "UOB", "OCBC", "Citi", "Citibank", "HSBC", "AMEX", "Trust", "Maybank"]
+CUISINE_KEYWORDS = {
+    "japanese": ["japanese", "sushi", "ramen", "donburi", "izakaya", "yakitori", "sashimi", "matcha", "omakase", "udon", "tonkatsu", "yakiniku"],
+    "korean": ["korean", "kbbq", "kimchi", "bibimbap", "tteokbokki", "k-food", "korean fried chicken"],
+    "chinese": ["chinese", "dim sum", "mala", "zi char", "tze char", "roast", "cantonese", "sichuan", "szechuan", "bak kut teh", "noodle"],
+    "western": ["western", "steak", "burger", "pasta", "pizza", "fries", "fish & chips", "ribs", "grill"],
+    "italian": ["italian", "pasta", "pizza", "risotto", "gelato", "trattoria", "tiramisu"],
+    "malay": ["malay", "nasi lemak", "nasi padang", "satay", "rendang", "mee rebus", "ayam"],
+    "halal": ["halal", "muslim-owned", "muis"],
+    "indian": ["indian", "prata", "biryani", "briyani", "curry", "naan", "tandoori", "thosai"],
+    "thai": ["thai", "tom yum", "mookata", "pad thai", "boat noodle"],
+    "vietnamese": ["vietnamese", "pho", "banh mi"],
+    "buffet": ["buffet", "free-flow", "all-you-can-eat", "ayce"],
+    "hotpot": ["hotpot", "hot pot", "steamboat", "shabu", "haidilao"],
+    "cafe": ["cafe", "coffee", "brunch", "croissant", "bakery", "pastry", "shio pan"],
+    "dessert": ["dessert", "ice cream", "acai", "froyo", "cake", "waffle", "bingsu", "gelato"],
+    "bubbletea": ["bubble tea", "bbt", "boba", "milk tea", "koi", "liho", "chicha", "chagee", "gong cha", "the alley"],
+    "fastfood": ["mcdonald", "kfc", "burger king", "subway", "popeyes", "jollibee", "texas chicken", "pizza hut", "domino"],
+    "hawker": ["hawker", "kopitiam", "food court", "cai png", "economy rice", "chicken rice", "laksa", "hokkien mee", "char kway teow"],
+    "seafood": ["seafood", "crab", "prawn", "oyster", "lobster", "fish"],
+}
+
+
+def detect_cuisines(text: str) -> list[str]:
+    t = text.lower()
+    found = []
+    for cuisine, kws in CUISINE_KEYWORDS.items():
+        if any(kw in t for kw in kws):
+            found.append(cuisine)
+    return found
 
 
 def load_json(path: Path, default):
@@ -338,6 +367,7 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
     excludes = [k.lower() for k in config.get("keywords_exclude", [])]
     mrt_filters = [m.lower() for m in config.get("mrt_locations", [])]
     bank_filters = [b.lower() for b in config.get("bank_cards", [])]
+    cuisine_filter = (config.get("cuisine") or "").strip().lower()
     do_dedupe = bool(config.get("dedupe_across_channels", True))
     do_rr = bool(config.get("round_robin_sources", True))
     limit = int(config.get("max_deals_per_digest", 15))
@@ -361,6 +391,11 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
         if bank_filters and not any(b.lower() in bank_filters for b in banks):
             continue
 
+        cuisines = detect_cuisines(d["body"])
+        if cuisine_filter:
+            if cuisine_filter not in cuisines and cuisine_filter not in blob:
+                continue
+
         price = extract_price(d["body"])
         if price is None and not include_unpriced:
             continue
@@ -382,6 +417,7 @@ def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, 
         d["group"] = group
         d["slot"] = slot
         d["banks"] = banks
+        d["cuisines"] = cuisines
         results.append(d)
 
     if do_rr:
@@ -396,12 +432,13 @@ def format_digest(deals: list[dict], date_label: str, region: str = "", popular_
     for i, d in enumerate(deals, 1):
         price_str = f"💵 ${d['price']:.2f}" if d["price"] is not None else "💵 See link"
         bank_str = f" | 💳 {'/'.join(d['banks'])}" if d.get("banks") else ""
+        cuisine_str = f" | 🍴 {d['cuisines'][0].title()}" if d.get("cuisines") else ""
         safe_title = html.escape(d["title"])
         safe_src = html.escape(d["source"])
         safe_link = html.escape(d["link"], quote=True)
         lines.append(
             f"{i}. <a href=\"{safe_link}\">{safe_title}</a>\n"
-            f"   {group_icon[d['group']]} | 🕒 {d['slot'].title()} | {price_str}{bank_str} | <i>{safe_src}</i>"
+            f"   {group_icon[d['group']]} | 🕒 {d['slot'].title()} | {price_str}{bank_str}{cuisine_str} | <i>{safe_src}</i>"
         )
 
     if popular_food:
@@ -469,7 +506,10 @@ def main() -> None:
     env_group = os.environ.get("DEALS_GROUP", "").strip().lower()
     env_max_price = os.environ.get("DEALS_MAX_PRICE", "").strip()
     env_popular = os.environ.get("INCLUDE_POPULAR_FOOD", "").strip().lower() in ("true", "1", "yes")
+    env_cuisine = os.environ.get("DEALS_CUISINE", "").strip().lower()
 
+    if env_cuisine:
+        config["cuisine"] = env_cuisine
     if env_region:
         resolved = resolve_sg_postal(env_region)
         if resolved != env_region:
@@ -484,7 +524,7 @@ def main() -> None:
         except ValueError:
             pass
 
-    is_manual_override = bool(env_date or env_region or (env_group and env_group != "all") or env_max_price)
+    is_manual_override = bool(env_date or env_region or env_cuisine or (env_group and env_group != "all") or env_max_price)
     if is_manual_override:
         seen = set()  # Don't hide matching deals on manual/custom searches
 
@@ -498,13 +538,14 @@ def main() -> None:
     all_deals.extend(parse_misstamchiak())
 
     picked = filter_and_tag(all_deals, config, seen, start_date, end_date)
-    popular_food = fetch_popular_food_for_region(env_region, limit=5) if (env_popular and env_region) else []
+    popular_query = " ".join(x for x in [env_cuisine, env_region] if x).strip()
+    popular_food = fetch_popular_food_for_region(popular_query, limit=5) if (env_popular and popular_query) else []
 
     if not picked and not popular_food:
         print("No new matching food deals found.")
         return
 
-    digest = format_digest(picked, date_label, region=env_region, popular_food=popular_food)
+    digest = format_digest(picked, date_label, region=popular_query.title(), popular_food=popular_food)
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
