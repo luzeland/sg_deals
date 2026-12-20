@@ -245,6 +245,28 @@ def round_robin(deals: list[dict], limit: int) -> list[dict]:
     return picked
 
 
+def resolve_sg_postal(query: str) -> str:
+    """Resolve a 6-digit Singapore postal code to an area/road name using free OneMap API."""
+    q = query.strip()
+    if not re.fullmatch(r"\d{6}", q):
+        return q
+    url = f"https://www.onemap.gov.sg/api/common/elastic/search?searchVal={q}&returnGeom=N&getAddrDetails=Y&pageNum=1"
+    try:
+        data = json.loads(fetch_url(url, timeout=10))
+        results = data.get("results") or []
+        if results:
+            r = results[0]
+            building = (r.get("BUILDING") or "").strip()
+            road = (r.get("ROAD_NAME") or "").strip()
+            if building and building.upper() != "NIL":
+                return building.title()
+            if road and road.upper() != "NIL":
+                return road.title()
+    except Exception as exc:
+        print(f"[WARN] OneMap postal lookup failed for {q}: {exc}")
+    return q
+
+
 def fetch_popular_food_for_region(region: str, limit: int = 5) -> list[dict]:
     """Pull popular SG food guides for a region using free RSS search (no Google Maps key needed)."""
     if not region.strip():
@@ -365,7 +387,10 @@ def send_telegram(token: str, chat_id: str, message: str) -> None:
                     {"text": "✨ Spill 1-for-1", "url": "https://spill.sg/"},
                 ],
                 [
+                    {"text": "🍱 LunchSet.sg", "url": "https://lunchset.sg/"},
                     {"text": "📍 Eatbook Guides", "url": "https://eatbook.sg/"},
+                ],
+                [
                     {"text": "⚙️ Run Custom Search", "url": "https://github.com/luzeland/sg_deals/actions"},
                 ],
             ]
@@ -411,6 +436,10 @@ def main() -> None:
     env_popular = os.environ.get("INCLUDE_POPULAR_FOOD", "").strip().lower() in ("true", "1", "yes")
 
     if env_region:
+        resolved = resolve_sg_postal(env_region)
+        if resolved != env_region:
+            print(f"[INFO] Resolved postal {env_region} -> {resolved}")
+            env_region = resolved
         config["mrt_locations"] = [env_region]
     if env_group and env_group != "all":
         config["group_sizes"] = [env_group]
