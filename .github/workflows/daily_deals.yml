@@ -87,7 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git clone --branch main "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" .
+          git clone --depth 1 --branch main "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" .
 
       - name: Set up Python
         uses: actions/setup-python@v5

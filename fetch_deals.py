@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -64,7 +65,7 @@ def save_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def fetch_url(url: str, timeout: int = 15) -> str:
+def fetch_url(url: str, timeout: int = 8) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
@@ -275,7 +276,7 @@ def parse_misstamchiak(limit: int = 8) -> list[dict]:
     """Scrape latest article links directly from Miss Tam Chiak's homepage (Gatsby relative URLs)."""
     url = "https://www.misstamchiak.com/"
     try:
-        page = fetch_url(url, timeout=15)
+        page = fetch_url(url, timeout=8)
     except Exception as exc:
         print(f"[WARN] Failed to fetch misstamchiak.com: {exc}")
         return []
@@ -386,21 +387,28 @@ def fetch_popular_food_for_region(region: str, limit: int = 5) -> list[dict]:
         ("eatbook.sg", f"https://eatbook.sg/?s={q}&feed=rss2"),
         ("sethlui.com", f"https://sethlui.com/?s={q}&feed=rss2"),
     ]
-    items = []
-    for domain, url in search_feeds:
+    def _load(pair):
+        domain, url = pair
         try:
-            xml_text = fetch_url(url, timeout=12)
+            xml_text = fetch_url(url, timeout=7)
             root = ET.fromstring(xml_text)
+            out = []
+            for item in root.findall(".//item")[:limit]:
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                if title and link:
+                    out.append({"source": domain, "title": title[:110], "link": link})
+            return out
         except Exception:
-            continue
-        for item in root.findall(".//item")[:limit]:
-            title = (item.findtext("title") or "").strip()
-            link = (item.findtext("link") or "").strip()
-            if title and link:
-                items.append({"source": domain, "title": title[:110], "link": link})
+            return []
+
+    items = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for batch in pool.map(_load, search_feeds):
+            items.extend(batch)
             if len(items) >= limit:
-                return items
-    return items
+                return items[:limit]
+    return items[:limit]
 
 
 def filter_and_tag(deals: list[dict], config: dict, seen: set[str], start_date, end_date) -> list[dict]:
@@ -616,12 +624,19 @@ def main() -> None:
 
     start_date, end_date, date_label = parse_date_window(cli_date or env_date or config.get("date_filter", "all"))
 
-    all_deals: list[dict] = []
-    for ch in sources.get("telegram_channels", []):
-        all_deals.extend(parse_telegram_channel(ch.lstrip("@")))
-    for feed in sources.get("rss_feeds", []):
-        all_deals.extend(parse_rss_feed(feed))
-    all_deals.extend(parse_misstamchiak())
+    tasks = []
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for ch in sources.get("telegram_channels", []):
+            tasks.append(pool.submit(parse_telegram_channel, ch.lstrip("@")))
+        for feed in sources.get("rss_feeds", []):
+            tasks.append(pool.submit(parse_rss_feed, feed))
+        tasks.append(pool.submit(parse_misstamchiak))
+        all_deals: list[dict] = []
+        for fut in as_completed(tasks):
+            try:
+                all_deals.extend(fut.result())
+            except Exception as exc:
+                print(f"[WARN] Source fetch error: {exc}")
 
     picked = filter_and_tag(all_deals, config, seen, start_date, end_date)
     if env_mode == "random" and picked:
