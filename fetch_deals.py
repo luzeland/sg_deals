@@ -246,26 +246,24 @@ def round_robin(deals: list[dict], limit: int) -> list[dict]:
 
 
 def resolve_sg_postal(query: str) -> str:
-    """Resolve a 6-digit Singapore postal code to an area/road name using free OneMap API."""
+    """Resolve a 6-digit Singapore postal code to an area name using free OpenStreetMap Nominatim (no key needed)."""
     q = query.strip()
     if not re.fullmatch(r"\d{6}", q):
         return q
-    url = f"https://www.onemap.gov.sg/api/common/elastic/search?searchVal={q}&returnGeom=N&getAddrDetails=Y&pageNum=1"
+    url = f"https://nominatim.openstreetmap.org/search?postalcode={q}&country=sg&format=json&addressdetails=1&limit=1"
     try:
-        data = json.loads(fetch_url(url, timeout=10))
-        results = data.get("results") or []
+        req = urllib.request.Request(url, headers={"User-Agent": "sg-deals-bot/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            results = json.loads(resp.read().decode("utf-8", errors="replace"))
         if results:
-            r = results[0]
-            building = (r.get("BUILDING") or "").strip()
-            road = (r.get("ROAD_NAME") or "").strip()
-            if building and building.upper() != "NIL":
-                return building.title()
-            if road and road.upper() != "NIL":
-                return road.title()
+            addr = results[0].get("address") or {}
+            for key in ("neighbourhood", "suburb", "quarter", "road", "town", "borough"):
+                val = (addr.get(key) or "").strip()
+                if val and val.lower() != "singapore":
+                    return val
     except Exception as exc:
-        print(f"[WARN] OneMap postal lookup failed for {q}: {exc}")
+        print(f"[WARN] Postal lookup failed for {q}: {exc}")
     return q
-
 
 def fetch_popular_food_for_region(region: str, limit: int = 5) -> list[dict]:
     """Pull popular SG food guides for a region using free RSS search (no Google Maps key needed)."""
