@@ -196,6 +196,43 @@ def parse_telegram_channel(channel: str) -> list[dict]:
     return deals
 
 
+def parse_misstamchiak(limit: int = 8) -> list[dict]:
+    """Scrape latest article links directly from Miss Tam Chiak's homepage (Gatsby relative URLs)."""
+    url = "https://www.misstamchiak.com/"
+    try:
+        page = fetch_url(url, timeout=15)
+    except Exception as exc:
+        print(f"[WARN] Failed to fetch misstamchiak.com: {exc}")
+        return []
+
+    matches = re.findall(r'<a[^>]+href="(/[^"#?]+/)"[^>]*>(.*?)</a>', page, flags=re.DOTALL | re.IGNORECASE)
+    skip = ("/contact/", "/about/", "/privacy", "/terms", "/category/", "/tag/", "/author/", "/page/", "/search/", "/reviews/", "/guides/", "/featured/", "/videos/")
+    seen_urls: set[str] = set()
+    deals = []
+    for rel, inner in matches:
+        if rel == "/" or any(rel.startswith(sk) for sk in skip):
+            continue
+        title = re.sub(r"\s+", " ", strip_html(inner)).strip()
+        title = re.sub(r"\s*Read More\s*$", "", title, flags=re.IGNORECASE).strip()
+        if len(title) < 18 or rel in seen_urls:
+            continue
+        seen_urls.add(rel)
+        full_url = "https://www.misstamchiak.com" + rel
+        deals.append(
+            {
+                "id": make_id("misstamchiak.com", title, full_url),
+                "source": "misstamchiak.com",
+                "title": title[:120],
+                "body": title,
+                "link": full_url,
+                "posted_dt": None,
+            }
+        )
+        if len(deals) >= limit:
+            break
+    return deals
+
+
 def parse_rss_feed(feed_url: str) -> list[dict]:
     try:
         xml_text = fetch_url(feed_url)
@@ -458,6 +495,7 @@ def main() -> None:
         all_deals.extend(parse_telegram_channel(ch.lstrip("@")))
     for feed in sources.get("rss_feeds", []):
         all_deals.extend(parse_rss_feed(feed))
+    all_deals.extend(parse_misstamchiak())
 
     picked = filter_and_tag(all_deals, config, seen, start_date, end_date)
     popular_food = fetch_popular_food_for_region(env_region, limit=5) if (env_popular and env_region) else []
