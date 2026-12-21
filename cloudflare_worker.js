@@ -673,6 +673,21 @@ async function handleCommand(env, chatId, text) {
 }
 
 export default {
+  // Exact on-time scheduled triggers (01:00 UTC = 9:00 AM SGT daily, 09:00 UTC Fri = 5:00 PM SGT)
+  async scheduled(event, env, ctx) {
+    const chatId = String(env.TELEGRAM_CHAT_ID || "").trim();
+    if (!chatId || !env.TELEGRAM_BOT_TOKEN) return;
+    const isWeekend = event.cron === "0 9 * * 5";
+    ctx.waitUntil(
+      runFastSearch(env, chatId, {
+        dateMode: isWeekend ? "all" : "today",
+        mode: isWeekend ? "weekend" : "normal",
+        includePopular: false,
+        sortBy: "balanced",
+      })
+    );
+  },
+
   async fetch(request, env, ctx) {
     if (request.method !== "POST") {
       return new Response("SG Deals Bot Fast Worker is running.", { status: 200 });
